@@ -1,40 +1,41 @@
 package com.autoxbowcart;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
-import net.minecraft.client.gui.widget.SliderWidget;
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.client.network.ClientPlayerInteractionManager;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.network.packet.c2s.play.PlayerInteractItemC2SPacket;
-import net.minecraft.client.util.InputUtil;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.item.Item;
-import net.minecraft.item.Items;
-import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
-import net.minecraft.text.MutableText;
-import net.minecraft.text.Text;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.Vec3d;
-import org.lwjgl.glfw.GLFW;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.AbstractSliderButton;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
+
 import java.util.HashSet;
 import java.util.Set;
 
 public class AutoXBowCart implements ClientModInitializer {
 
-    private static final MinecraftClient MC = MinecraftClient.getInstance();
+    private static final Minecraft MC = Minecraft.getInstance();
     private static final Set<String> FRIENDS = new HashSet<>();
 
     private static double RANGE = 5.0;
@@ -45,54 +46,57 @@ public class AutoXBowCart implements ClientModInitializer {
     private static boolean ONE_CLICK_MODE = false;
     private static boolean SAFE_MODE = false;
 
-    private static KeyBinding toggleKey;
-    private static KeyBinding oneClickKey;
+    private static KeyMapping toggleKey;
+    private static KeyMapping oneClickKey;
+    private static KeyMapping.Category CATEGORY;
 
     private static boolean enabled = false;
     private static long lastAttack = 0;
     private static int failCount = 0;
     private static String waitingForKey = null;
+    private static int waitingKeyCode = -1;
 
     @Override
     public void onInitializeClient() {
-        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+        CATEGORY = KeyMapping.Category.register(
+                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("autoxbowcart", "main")
+        );
+
+        toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.autoxbowcart.toggle",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_V,
-                KeyBinding.Category.MISC
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_V,
+                CATEGORY
         ));
 
-        oneClickKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+        oneClickKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.autoxbowcart.oneclick",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_B,
-                KeyBinding.Category.MISC
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_B,
+                CATEGORY
         ));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.player == null || client.world == null) return;
+            if (client.player == null || client.level == null) return;
 
-            // Смена биндов
+            // 按键重绑定（SDL 轮询方式）
             if (waitingForKey != null) {
-                if (GLFW.glfwGetKey(client.getWindow().getHandle(), GLFW.GLFW_KEY_ESCAPE) == GLFW.GLFW_PRESS) {
+                if (InputConstants.isKeyDown(client.getWindow().getWindow(), InputConstants.KEY_ESCAPE)) {
                     waitingForKey = null;
-                    client.player.sendMessage(Text.literal("§cRebinding cancelled"), false);
+                    client.player.sendSystemMessage(Component.literal("§cRebinding cancelled"));
                     MC.execute(() -> MC.setScreen(new AXCSettingsScreen()));
                     return;
                 }
 
-                for (int key = 0; key <= GLFW.GLFW_KEY_LAST; key++) {
-                    if (GLFW.glfwGetKey(client.getWindow().getHandle(), key) == GLFW.GLFW_PRESS) {
-                        InputUtil.Key newKey = InputUtil.Type.KEYSYM.createFromCode(key);
-
+                for (int key = 0; key <= InputConstants.KEY_LAST; key++) {
+                    if (InputConstants.isKeyDown(client.getWindow().getWindow(), key)) {
                         if (waitingForKey.equals("toggle")) {
-                            toggleKey.setBoundKey(newKey);
+                            toggleKey.setKey(InputConstants.Type.KEYBOARD.create(key));
                         } else if (waitingForKey.equals("oneclick")) {
-                            oneClickKey.setBoundKey(newKey);
+                            oneClickKey.setKey(InputConstants.Type.KEYBOARD.create(key));
                         }
-
                         waitingForKey = null;
-                        client.player.sendMessage(Text.literal("§aKey bound successfully"), false);
+                        client.player.sendSystemMessage(Component.literal("§aKey bound successfully"));
                         MC.execute(() -> MC.setScreen(new AXCSettingsScreen()));
                         break;
                     }
@@ -100,7 +104,7 @@ public class AutoXBowCart implements ClientModInitializer {
             }
 
             // One-Click
-            if (oneClickKey.wasPressed()) {
+            while (oneClickKey.consumeClick()) {
                 if (!ONE_CLICK_MODE) {
                     sendMsg(client.player, "§cOne-Click Mode is OFF");
                 } else {
@@ -110,24 +114,23 @@ public class AutoXBowCart implements ClientModInitializer {
                     } else if (!isValidTarget(client.player, targetBlock)) {
                         sendMsg(client.player, "§cToo far or invalid block (max 5 blocks)");
                     } else {
-                        ClientPlayerEntity p = client.player;
-                        ClientWorld w = client.world;
+                        LocalPlayer p = client.player;
+                        ClientLevel w = client.level;
                         new Thread(() -> executeSequence(p, w, targetBlock)).start();
                     }
                 }
             }
 
             // Auto toggle
-            if (toggleKey.wasPressed()) {
+            while (toggleKey.consumeClick()) {
                 enabled = !enabled;
                 failCount = 0;
                 sendMsg(client.player, enabled ? "§aENABLED" : "§cDISABLED");
             }
 
-            // Auto mode
             if (!enabled) return;
 
-            long cooldown = (long)(BASE_DELAY_MS / SPEED_MULTIPLIER);
+            long cooldown = (long) (BASE_DELAY_MS / SPEED_MULTIPLIER);
             if (System.currentTimeMillis() - lastAttack < cooldown) return;
 
             if (failCount >= MAX_FAILS) {
@@ -136,12 +139,12 @@ public class AutoXBowCart implements ClientModInitializer {
                 return;
             }
 
-            PlayerEntity target = findNearestPlayer(client.player, client.world);
+            Player target = findNearestPlayer(client.player, client.level);
             if (target != null) {
-                BlockPos railPos = calcRailPos(client.player, client.world, target);
+                BlockPos railPos = calcRailPos(client.player, client.level, target);
                 if (railPos != null) {
-                    ClientPlayerEntity p = client.player;
-                    ClientWorld w = client.world;
+                    LocalPlayer p = client.player;
+                    ClientLevel w = client.level;
                     new Thread(() -> executeSequence(p, w, railPos)).start();
                 }
             }
@@ -152,50 +155,43 @@ public class AutoXBowCart implements ClientModInitializer {
 
     private void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-            dispatcher.register(ClientCommandManager.literal("axc")
-                    .then(ClientCommandManager.literal("settings")
+            dispatcher.register(ClientCommands.literal("axc")
+                    .then(ClientCommands.literal("settings")
                             .executes(ctx -> {
                                 MC.execute(() -> MC.setScreen(new AXCSettingsScreen()));
                                 return 1;
-                            })
-                    )
-                    .then(ClientCommandManager.literal("toggle")
+                            }))
+                    .then(ClientCommands.literal("toggle")
                             .executes(ctx -> {
                                 enabled = !enabled;
                                 failCount = 0;
                                 sendMsg(MC.player, enabled ? "§aENABLED" : "§cDISABLED");
                                 return 1;
-                            })
-                    )
-                    .then(ClientCommandManager.literal("reset")
+                            }))
+                    .then(ClientCommands.literal("reset")
                             .executes(ctx -> {
                                 resetAllSettings();
                                 sendMsg(MC.player, "§eSettings reset");
                                 return 1;
-                            })
-                    )
-                    .then(ClientCommandManager.literal("friends")
-                            .then(ClientCommandManager.literal("add")
-                                    .then(ClientCommandManager.argument("name", com.mojang.brigadier.arguments.StringArgumentType.word())
+                            }))
+                    .then(ClientCommands.literal("friends")
+                            .then(ClientCommands.literal("add")
+                                    .then(ClientCommands.argument("name", com.mojang.brigadier.arguments.StringArgumentType.word())
                                             .executes(ctx -> {
                                                 String name = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "name");
                                                 FRIENDS.add(name.toLowerCase());
                                                 sendMsg(MC.player, "§aFriend added: " + name);
                                                 return 1;
-                                            })
-                                    )
-                            )
-                            .then(ClientCommandManager.literal("remove")
-                                    .then(ClientCommandManager.argument("name", com.mojang.brigadier.arguments.StringArgumentType.word())
+                                            })))
+                            .then(ClientCommands.literal("remove")
+                                    .then(ClientCommands.argument("name", com.mojang.brigadier.arguments.StringArgumentType.word())
                                             .executes(ctx -> {
                                                 String name = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "name");
                                                 FRIENDS.remove(name.toLowerCase());
                                                 sendMsg(MC.player, "§cFriend removed: " + name);
                                                 return 1;
-                                            })
-                                    )
-                            )
-                            .then(ClientCommandManager.literal("list")
+                                            })))
+                            .then(ClientCommands.literal("list")
                                     .executes(ctx -> {
                                         if (FRIENDS.isEmpty()) {
                                             sendMsg(MC.player, "§7No friends");
@@ -203,26 +199,19 @@ public class AutoXBowCart implements ClientModInitializer {
                                             sendMsg(MC.player, "§aFriends: " + String.join(", ", FRIENDS));
                                         }
                                         return 1;
-                                    })
-                            )
-                    )
+                                    })))
             );
         });
     }
 
-    /**
-     * Проверка валидности цели для One-Click:
-     * расстояние до 3 блоков, под блоком твёрдая опора, сам блок воздушный.
-     */
-    private boolean isValidTarget(ClientPlayerEntity p, BlockPos targetBlock) {
-        if (MC.world == null) {
+    private boolean isValidTarget(LocalPlayer p, BlockPos targetBlock) {
+        if (MC.level == null) {
             sendMsg(p, "§cWorld is null");
             return false;
         }
 
-        // Дистанция до 3 блоков
-        Vec3d playerPos = Vec3d.ofCenter(p.getBlockPos());
-        Vec3d targetPos = Vec3d.ofCenter(targetBlock);
+        Vec3 playerPos = Vec3.atCenterOf(p.blockPosition());
+        Vec3 targetPos = Vec3.atCenterOf(targetBlock);
         double dist = playerPos.distanceTo(targetPos);
 
         if (dist > 5.0) {
@@ -230,15 +219,13 @@ public class AutoXBowCart implements ClientModInitializer {
             return false;
         }
 
-        // Под блоком твёрдая опора
-        BlockPos below = targetBlock.down();
-        if (!MC.world.getBlockState(below).isSolidBlock(MC.world, below)) {
+        BlockPos below = targetBlock.below();
+        if (!MC.level.getBlockState(below).isSolidRender(MC.level, below)) {
             sendMsg(p, "§cNo solid block below target");
             return false;
         }
 
-        // Сам блок воздушный
-        if (!MC.world.getBlockState(targetBlock).isAir()) {
+        if (!MC.level.getBlockState(targetBlock).isAir()) {
             sendMsg(p, "§cTarget block is not air");
             return false;
         }
@@ -246,11 +233,7 @@ public class AutoXBowCart implements ClientModInitializer {
         return true;
     }
 
-    /**
-     * Основная последовательность X-Bow Cart.
-     * Выполняется в отдельном потоке, без задержек.
-     */
-    private void executeSequence(ClientPlayerEntity p, ClientWorld w, BlockPos railPos) {
+    private void executeSequence(LocalPlayer p, ClientLevel w, BlockPos railPos) {
         if (p == null || w == null || railPos == null) return;
 
         try {
@@ -264,7 +247,6 @@ public class AutoXBowCart implements ClientModInitializer {
             BlockPos firePos = calcFirePos(p, railPos);
             if (firePos == null) { sendMsg(p, "No space for fire"); return; }
 
-            // 1. Рельсы
             MC.execute(() -> {
                 swapToItemHotbar(p, Items.RAIL);
                 if (!hasItem(p, Items.RAIL)) swapToItemHotbar(p, Items.POWERED_RAIL);
@@ -272,21 +254,18 @@ public class AutoXBowCart implements ClientModInitializer {
                 clickOnBlockBelow(p, railPos);
             });
 
-            // 2. Вагонетка
             MC.execute(() -> {
                 swapToItemHotbar(p, Items.TNT_MINECART);
                 rotateAndSendPacket(p, railPos);
                 clickOnBlock(p, railPos);
             });
 
-            // 3. Огонь
             MC.execute(() -> {
                 swapToItemHotbar(p, Items.FLINT_AND_STEEL);
                 rotateAndSendPacket(p, firePos);
                 clickOnBlockBelow(p, firePos);
             });
 
-            // 4. Safe Mode
             if (SAFE_MODE) {
                 BlockPos safePos = calcSafePos(p, firePos);
                 if (safePos != null) {
@@ -298,26 +277,25 @@ public class AutoXBowCart implements ClientModInitializer {
                 }
             }
 
-            // 5. Выстрел
             MC.execute(() -> {
                 p.getInventory().setSelectedSlot(crossbowSlot);
-                if (MC.getNetworkHandler() != null) {
-                    MC.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(crossbowSlot));
+                if (MC.getConnection() != null) {
+                    MC.getConnection().send(new ServerboundSetCarriedItemPacket(crossbowSlot));
                 }
                 rotateAndSendPacket(p, railPos);
-                MC.options.useKey.setPressed(true);
+                MC.options.keyUse.setDown(true);
             });
 
             sleep(100);
 
             MC.execute(() -> {
-                if (MC.getNetworkHandler() != null) {
-                    MC.getNetworkHandler().sendPacket(
-                            new PlayerInteractItemC2SPacket(Hand.MAIN_HAND, 0, p.getYaw(), p.getPitch())
-                    );
+                if (MC.getConnection() != null) {
+                    MC.getConnection().send(new ServerboundUseItemPacket(
+                            InteractionHand.MAIN_HAND, 0, p.getYRot(), p.getXRot()
+                    ));
                 }
-                MC.options.useKey.setPressed(false);
-                p.swingHand(Hand.MAIN_HAND);
+                MC.options.keyUse.setDown(false);
+                p.swing(InteractionHand.MAIN_HAND);
             });
 
             lastAttack = System.currentTimeMillis();
@@ -330,34 +308,34 @@ public class AutoXBowCart implements ClientModInitializer {
         }
     }
 
-    private void clickOnBlock(ClientPlayerEntity p, BlockPos pos) {
-        ClientPlayerInteractionManager im = MC.interactionManager;
+    private void clickOnBlock(LocalPlayer p, BlockPos pos) {
+        MultiPlayerGameMode im = MC.gameMode;
         if (im == null) return;
         BlockHitResult hit = new BlockHitResult(
-                Vec3d.ofCenter(pos).add(0, 0.5, 0), Direction.UP, pos, false
+                Vec3.atCenterOf(pos).add(0, 0.5, 0), Direction.UP, pos, false
         );
-        im.interactBlock(p, Hand.MAIN_HAND, hit);
-        p.swingHand(Hand.MAIN_HAND);
+        im.useItemOn(p, InteractionHand.MAIN_HAND, hit);
+        p.swing(InteractionHand.MAIN_HAND);
     }
 
-    private void clickOnBlockBelow(ClientPlayerEntity p, BlockPos pos) {
-        ClientPlayerInteractionManager im = MC.interactionManager;
+    private void clickOnBlockBelow(LocalPlayer p, BlockPos pos) {
+        MultiPlayerGameMode im = MC.gameMode;
         if (im == null) return;
-        BlockPos below = pos.down();
+        BlockPos below = pos.below();
         BlockHitResult hit = new BlockHitResult(
-                Vec3d.ofCenter(below).add(0, 0.5, 0), Direction.UP, below, false
+                Vec3.atCenterOf(below).add(0, 0.5, 0), Direction.UP, below, false
         );
-        im.interactBlock(p, Hand.MAIN_HAND, hit);
-        p.swingHand(Hand.MAIN_HAND);
+        im.useItemOn(p, InteractionHand.MAIN_HAND, hit);
+        p.swing(InteractionHand.MAIN_HAND);
     }
 
-    private boolean swapToItemHotbar(ClientPlayerEntity p, Item item) {
+    private boolean swapToItemHotbar(LocalPlayer p, Item item) {
         if (p == null || item == null) return false;
         for (int i = 0; i < 9; i++) {
-            if (p.getInventory().getStack(i).getItem() == item) {
+            if (p.getInventory().getItem(i).getItem() == item) {
                 p.getInventory().setSelectedSlot(i);
-                if (MC.getNetworkHandler() != null) {
-                    MC.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(i));
+                if (MC.getConnection() != null) {
+                    MC.getConnection().send(new ServerboundSetCarriedItemPacket(i));
                 }
                 return true;
             }
@@ -365,97 +343,97 @@ public class AutoXBowCart implements ClientModInitializer {
         return false;
     }
 
-    private void rotateAndSendPacket(ClientPlayerEntity p, BlockPos pos) {
+    private void rotateAndSendPacket(LocalPlayer p, BlockPos pos) {
         if (p == null || pos == null) return;
 
-        Vec3d target = Vec3d.ofCenter(pos);
-        Vec3d eye = p.getCameraPosVec(1.0f);
-        Vec3d dir = target.subtract(eye).normalize();
+        Vec3 target = Vec3.atCenterOf(pos);
+        Vec3 eye = p.getEyePosition(1.0f);
+        Vec3 dir = target.subtract(eye).normalize();
 
         double yaw = Math.toDegrees(Math.atan2(-dir.x, dir.z));
-        double pitch = MathHelper.clamp(Math.toDegrees(-Math.asin(dir.y)), -90.0, 90.0);
+        double pitch = Mth.clamp(Math.toDegrees(-Math.asin(dir.y)), -90.0, 90.0);
 
-        p.setYaw((float) yaw);
-        p.setPitch((float) pitch);
+        p.setYRot((float) yaw);
+        p.setXRot((float) pitch);
 
-        if (MC.getNetworkHandler() != null) {
-            MC.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.Full(
+        if (MC.getConnection() != null) {
+            MC.getConnection().send(new ServerboundMovePlayerPacket.PosRot(
                     p.getX(), p.getY(), p.getZ(), (float) yaw, (float) pitch,
-                    p.isOnGround(), p.horizontalCollision
+                    p.onGround(), p.horizontalCollision
             ));
         }
     }
 
-    private BlockPos calcRailPos(ClientPlayerEntity p, ClientWorld w, PlayerEntity target) {
-        Vec3d pPos = Vec3d.ofCenter(p.getBlockPos());
-        Vec3d tPos = Vec3d.ofCenter(target.getBlockPos());
-        Vec3d dir = tPos.subtract(pPos).normalize();
+    private BlockPos calcRailPos(LocalPlayer p, ClientLevel w, Player target) {
+        Vec3 pPos = Vec3.atCenterOf(p.blockPosition());
+        Vec3 tPos = Vec3.atCenterOf(target.blockPosition());
+        Vec3 dir = tPos.subtract(pPos).normalize();
 
-        BlockPos targetBlock = target.getBlockPos();
+        BlockPos targetBlock = target.blockPosition();
         BlockPos railBlock;
 
         if (Math.abs(dir.x) > Math.abs(dir.z)) {
-            railBlock = targetBlock.offset(dir.x > 0 ? Direction.WEST : Direction.EAST);
+            railBlock = targetBlock.relative(dir.x > 0 ? Direction.WEST : Direction.EAST);
         } else {
-            railBlock = targetBlock.offset(dir.z > 0 ? Direction.NORTH : Direction.SOUTH);
+            railBlock = targetBlock.relative(dir.z > 0 ? Direction.NORTH : Direction.SOUTH);
         }
 
-        if (!w.getBlockState(railBlock.down()).isSolidBlock(w, railBlock.down())) return null;
+        if (!w.getBlockState(railBlock.below()).isSolidRender(w, railBlock.below())) return null;
         if (!w.getBlockState(railBlock).isAir()) return null;
 
         return railBlock;
     }
 
-    private BlockPos calcFirePos(ClientPlayerEntity p, BlockPos railPos) {
-        Vec3d pPos = Vec3d.ofCenter(p.getBlockPos());
-        Vec3d rPos = Vec3d.ofCenter(railPos);
-        Vec3d dir = rPos.subtract(pPos).normalize();
+    private BlockPos calcFirePos(LocalPlayer p, BlockPos railPos) {
+        Vec3 pPos = Vec3.atCenterOf(p.blockPosition());
+        Vec3 rPos = Vec3.atCenterOf(railPos);
+        Vec3 dir = rPos.subtract(pPos).normalize();
 
         BlockPos fire;
         if (Math.abs(dir.x) > Math.abs(dir.z)) {
-            fire = railPos.offset(dir.x > 0 ? Direction.WEST : Direction.EAST);
+            fire = railPos.relative(dir.x > 0 ? Direction.WEST : Direction.EAST);
         } else {
-            fire = railPos.offset(dir.z > 0 ? Direction.NORTH : Direction.SOUTH);
+            fire = railPos.relative(dir.z > 0 ? Direction.NORTH : Direction.SOUTH);
         }
 
-        if (MC.world == null || !MC.world.getBlockState(fire).isAir()) return null;
+        if (MC.level == null || !MC.level.getBlockState(fire).isAir()) return null;
         return fire;
     }
 
-    private BlockPos calcSafePos(ClientPlayerEntity p, BlockPos firePos) {
-        Vec3d pPos = Vec3d.ofCenter(p.getBlockPos());
-        Vec3d fPos = Vec3d.ofCenter(firePos);
-        Vec3d dir = pPos.subtract(fPos).normalize();
+    private BlockPos calcSafePos(LocalPlayer p, BlockPos firePos) {
+        Vec3 pPos = Vec3.atCenterOf(p.blockPosition());
+        Vec3 fPos = Vec3.atCenterOf(firePos);
+        Vec3 dir = pPos.subtract(fPos).normalize();
 
         BlockPos safe;
         if (Math.abs(dir.x) > Math.abs(dir.z)) {
-            safe = firePos.offset(dir.x > 0 ? Direction.EAST : Direction.WEST);
+            safe = firePos.relative(dir.x > 0 ? Direction.EAST : Direction.WEST);
         } else {
-            safe = firePos.offset(dir.z > 0 ? Direction.SOUTH : Direction.NORTH);
+            safe = firePos.relative(dir.z > 0 ? Direction.SOUTH : Direction.NORTH);
         }
 
-        safe = new BlockPos(safe.getX(), p.getBlockPos().getY(), safe.getZ());
+        safe = new BlockPos(safe.getX(), p.blockPosition().getY(), safe.getZ());
 
-        if (MC.world == null || !MC.world.getBlockState(safe).isAir()) return null;
+        if (MC.level == null || !MC.level.getBlockState(safe).isAir()) return null;
         return safe;
     }
 
-    private BlockPos getBlockFromCrosshair(ClientPlayerEntity p) {
-        if (MC.crosshairTarget instanceof BlockHitResult hit) {
-            return hit.getBlockPos().up();
+    private BlockPos getBlockFromCrosshair(LocalPlayer p) {
+        if (MC.hitResult instanceof BlockHitResult hit) {
+            return hit.getBlockPos().above();
         }
         return null;
     }
 
-    private PlayerEntity findNearestPlayer(ClientPlayerEntity p, ClientWorld w) {
-        PlayerEntity best = null;
+    private Player findNearestPlayer(LocalPlayer p, ClientLevel w) {
+        Player best = null;
         double bestDist = Double.MAX_VALUE;
 
-        for (PlayerEntity player : w.getPlayers()) {
+        for (Player player : w.players()) {
             if (player != p && !player.isSpectator()) {
                 if (FRIENDS.contains(player.getName().getString().toLowerCase())) continue;
 
-                double d = p.squaredDistanceTo(player);
+                double d = p.distanceToSqr(player);
                 if (d < RANGE * RANGE && d < bestDist) {
                     bestDist = d;
                     best = player;
@@ -465,24 +443,24 @@ public class AutoXBowCart implements ClientModInitializer {
         return best;
     }
 
-    private int findChargedCrossbow(ClientPlayerEntity p) {
+    private int findChargedCrossbow(LocalPlayer p) {
         for (int i = 0; i < 36; i++) {
-            if (p.getInventory().getStack(i).getItem() == Items.CROSSBOW &&
-                    net.minecraft.item.CrossbowItem.isCharged(p.getInventory().getStack(i))) {
+            if (p.getInventory().getItem(i).getItem() == Items.CROSSBOW &&
+                    CrossbowItem.isCharged(p.getInventory().getItem(i))) {
                 return i;
             }
         }
         return -1;
     }
 
-    private boolean hasItem(ClientPlayerEntity p, Item item) {
+    private boolean hasItem(LocalPlayer p, Item item) {
         for (int i = 0; i < 36; i++) {
-            if (p.getInventory().getStack(i).getItem() == item) return true;
+            if (p.getInventory().getItem(i).getItem() == item) return true;
         }
         return false;
     }
 
-    private boolean hasRail(ClientPlayerEntity p) {
+    private boolean hasRail(LocalPlayer p) {
         return hasItem(p, Items.RAIL) || hasItem(p, Items.POWERED_RAIL);
     }
 
@@ -490,12 +468,12 @@ public class AutoXBowCart implements ClientModInitializer {
         try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
     }
 
-    private void sendMsg(ClientPlayerEntity p, String msg) {
+    private void sendMsg(LocalPlayer p, String msg) {
         if (p != null) {
-            MutableText text = Text.literal("[AXC] ");
-            text.styled(s -> s.withColor(0xFFAA00));
-            text.append(Text.literal(msg));
-            p.sendMessage(text, false);
+            MutableComponent text = Component.literal("[AXC] ");
+            text.withStyle(s -> s.withColor(0xFFAA00));
+            text.append(Component.literal(msg));
+            p.sendSystemMessage(text);
         }
     }
 
@@ -511,7 +489,7 @@ public class AutoXBowCart implements ClientModInitializer {
 
     public static class AXCSettingsScreen extends Screen {
         public AXCSettingsScreen() {
-            super(Text.literal("AutoXBowCart Settings"));
+            super(Component.literal("AutoXBowCart Settings"));
         }
 
         @Override
@@ -519,102 +497,102 @@ public class AutoXBowCart implements ClientModInitializer {
             int cx = this.width / 2;
             int y = 30;
 
-            this.addDrawableChild(new SliderWidget(cx - 100, y, 200, 20,
-                    Text.literal("Range: " + String.format("%.1f", RANGE)),
+            this.addRenderableWidget(new AbstractSliderButton(cx - 100, y, 200, 20,
+                    Component.literal("Range: " + String.format("%.1f", RANGE)),
                     RANGE / 10.0) {
                 @Override
                 protected void updateMessage() {
                     RANGE = Math.round(this.value * 100) / 10.0;
-                    this.setMessage(Text.literal("Range: " + String.format("%.1f", RANGE)));
+                    this.setMessage(Component.literal("Range: " + String.format("%.1f", RANGE)));
                 }
                 @Override
                 protected void applyValue() {}
             });
             y += 25;
 
-            this.addDrawableChild(new SliderWidget(cx - 100, y, 200, 20,
-                    Text.literal("Speed: " + String.format("%.1fx", SPEED_MULTIPLIER)),
+            this.addRenderableWidget(new AbstractSliderButton(cx - 100, y, 200, 20,
+                    Component.literal("Speed: " + String.format("%.1fx", SPEED_MULTIPLIER)),
                     (SPEED_MULTIPLIER - 1.0) / 19.0) {
                 @Override
                 protected void updateMessage() {
                     SPEED_MULTIPLIER = Math.round((1.0 + this.value * 19.0) * 10) / 10f;
-                    this.setMessage(Text.literal("Speed: " + String.format("%.1fx", SPEED_MULTIPLIER)));
+                    this.setMessage(Component.literal("Speed: " + String.format("%.1fx", SPEED_MULTIPLIER)));
                 }
                 @Override
                 protected void applyValue() {}
             });
             y += 25;
 
-            this.addDrawableChild(new SliderWidget(cx - 100, y, 200, 20,
-                    Text.literal("Max Fails: " + MAX_FAILS),
+            this.addRenderableWidget(new AbstractSliderButton(cx - 100, y, 200, 20,
+                    Component.literal("Max Fails: " + MAX_FAILS),
                     MAX_FAILS / 20.0) {
                 @Override
                 protected void updateMessage() {
-                    MAX_FAILS = Math.max(1, (int)(this.value * 20));
-                    this.setMessage(Text.literal("Max Fails: " + MAX_FAILS));
+                    MAX_FAILS = Math.max(1, (int) (this.value * 20));
+                    this.setMessage(Component.literal("Max Fails: " + MAX_FAILS));
                 }
                 @Override
                 protected void applyValue() {}
             });
             y += 35;
 
-            this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("One-Click Mode: " + (ONE_CLICK_MODE ? "§aON" : "§cOFF")),
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("One-Click Mode: " + (ONE_CLICK_MODE ? "§aON" : "§cOFF")),
                     btn -> {
                         ONE_CLICK_MODE = !ONE_CLICK_MODE;
-                        btn.setMessage(Text.literal("One-Click Mode: " + (ONE_CLICK_MODE ? "§aON" : "§cOFF")));
+                        btn.setMessage(Component.literal("One-Click Mode: " + (ONE_CLICK_MODE ? "§aON" : "§cOFF")));
                     }
-            ).dimensions(cx - 100, y, 200, 20).build());
+            ).bounds(cx - 100, y, 200, 20).build());
             y += 25;
 
-            this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("Safe Mode: " + (SAFE_MODE ? "§aON" : "§cOFF")),
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("Safe Mode: " + (SAFE_MODE ? "§aON" : "§cOFF")),
                     btn -> {
                         SAFE_MODE = !SAFE_MODE;
-                        btn.setMessage(Text.literal("Safe Mode: " + (SAFE_MODE ? "§aON" : "§cOFF")));
+                        btn.setMessage(Component.literal("Safe Mode: " + (SAFE_MODE ? "§aON" : "§cOFF")));
                     }
-            ).dimensions(cx - 100, y, 200, 20).build());
+            ).bounds(cx - 100, y, 200, 20).build());
             y += 35;
 
-            this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("Toggle Key: " + toggleKey.getBoundKeyLocalizedText().getString()),
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("Toggle Key: " + toggleKey.getKey().getDisplayName().getString()),
                     btn -> {
                         waitingForKey = "toggle";
-                        if (MC.player != null) MC.player.sendMessage(Text.literal("§ePress new key..."), false);
+                        if (MC.player != null) MC.player.sendSystemMessage(Component.literal("§ePress new key..."));
                     }
-            ).dimensions(cx - 100, y, 200, 20).build());
+            ).bounds(cx - 100, y, 200, 20).build());
             y += 25;
 
-            this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("One-Click Key: " + oneClickKey.getBoundKeyLocalizedText().getString()),
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("One-Click Key: " + oneClickKey.getKey().getDisplayName().getString()),
                     btn -> {
                         waitingForKey = "oneclick";
-                        if (MC.player != null) MC.player.sendMessage(Text.literal("§ePress new key..."), false);
+                        if (MC.player != null) MC.player.sendSystemMessage(Component.literal("§ePress new key..."));
                     }
-            ).dimensions(cx - 100, y, 200, 20).build());
+            ).bounds(cx - 100, y, 200, 20).build());
             y += 35;
 
-            this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("Debug Mode: " + (DEBUG_MODE ? "§aON" : "§cOFF")),
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("Debug Mode: " + (DEBUG_MODE ? "§aON" : "§cOFF")),
                     btn -> {
                         DEBUG_MODE = !DEBUG_MODE;
-                        btn.setMessage(Text.literal("Debug Mode: " + (DEBUG_MODE ? "§aON" : "§cOFF")));
+                        btn.setMessage(Component.literal("Debug Mode: " + (DEBUG_MODE ? "§aON" : "§cOFF")));
                     }
-            ).dimensions(cx - 100, y, 200, 20).build());
+            ).bounds(cx - 100, y, 200, 20).build());
             y += 35;
 
-            this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("§cReset Settings"),
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("§cReset Settings"),
                     btn -> {
                         resetAllSettings();
                         MC.setScreen(new AXCSettingsScreen());
                     }
-            ).dimensions(cx - 100, y, 95, 20).build());
+            ).bounds(cx - 100, y, 95, 20).build());
 
-            this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("§aDone"),
-                    btn -> this.close()
-            ).dimensions(cx + 5, y, 95, 20).build());
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("§aDone"),
+                    btn -> this.onClose()
+            ).bounds(cx + 5, y, 95, 20).build());
         }
     }
 }
